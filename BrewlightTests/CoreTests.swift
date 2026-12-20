@@ -426,13 +426,49 @@ final class BundleToken {}
         op.applyProgress(ProgressParser.parse("==> Fetching downloads for: hello"))
         #expect(op.phase == .downloading)
         #expect(op.statusLabel.contains("hello"))
+        op.applyProgress(ProgressParser.parse("######################################   64.0%"))
+        #expect(op.percent == 0.64)
+        #expect(op.percentText == "64%")
+        #expect(op.statusLabelWithPercent.contains("hello"))
+        #expect(op.statusLabelWithPercent.contains("64%"))
+        // A new download heading clears the previous file's percentage until its own arrives.
+        op.applyProgress(ProgressParser.parse("==> Downloading https://example.test/next"))
+        #expect(op.percent == nil)
+        #expect(!op.statusLabelWithPercent.contains("%"))
         op.applyProgress(ProgressParser.parse("==> Pouring hello--2.12.3.arm64_golden_gate.bottle.1.tar.gz"))
         #expect(op.phase == .installing)
         #expect(op.statusLabel.contains("hello"))
+        #expect(op.percent == nil)
+        #expect(!op.statusLabelWithPercent.contains("%"))
         // An installer's own percentages must not send the phase back to downloading.
         op.applyProgress(ProgressParser.parse("######## 42.0%"))
         #expect(op.phase == .installing)
         #expect(op.percent == nil)
+    }
+
+    @MainActor @Test func downloadPercentStaysOnNamedPackage() {
+        let op = BrewOperation(title: "Upgrade all", args: ["upgrade"], packages: ["a", "b"], isMutating: true)
+        op.state = .running
+        op.applyProgress(ProgressParser.parse("==> Fetching downloads for: a"))
+        op.applyProgress(ProgressParser.parse("#### 50.0%"))
+        #expect(op.statusLabelWithPercent(for: "a").contains("50%"))
+        #expect(!op.statusLabelWithPercent(for: "b").contains("%"))
+
+        let unnamed = BrewOperation(title: "Upgrade all", args: ["upgrade"], packages: ["a", "b"], isMutating: true)
+        unnamed.state = .running
+        unnamed.applyProgress(ProgressParser.parse("==> Downloading"))
+        unnamed.applyProgress(ProgressParser.parse("#### 50.0%"))
+        #expect(!unnamed.statusLabelWithPercent(for: "a").contains("%"))
+        #expect(!unnamed.statusLabelWithPercent(for: "b").contains("%"))
+    }
+
+    @MainActor @Test func downloadTerminalOnlyForFetchingCommands() {
+        #expect(BrewOperation(title: "Install", args: ["install", "hello"], packages: ["hello"], isMutating: true).usesDownloadTerminal)
+        #expect(BrewOperation(title: "Upgrade", args: ["upgrade", "hello"], packages: ["hello"], isMutating: true).usesDownloadTerminal)
+        #expect(BrewOperation(title: "Cask", args: ["reinstall", "--cask", "app"], packages: ["app"], isMutating: true).usesDownloadTerminal)
+        #expect(BrewOperation(title: "Bundle", args: ["bundle", "install"], packages: [], isMutating: true).usesDownloadTerminal)
+        #expect(!BrewOperation(title: "Clean", args: ["cleanup"], packages: [], isMutating: true).usesDownloadTerminal)
+        #expect(!BrewOperation(title: "Read", args: ["install", "hello"], packages: ["hello"], isMutating: false).usesDownloadTerminal)
     }
 
     @Test func doctorWarnings() {
@@ -497,6 +533,42 @@ final class BundleToken {}
         let r = await runner.output(["outdated", "--json=v2"])
         #expect(r.status == 0)
         #expect(r.stdout.contains("formulae"))
+    }
+
+    @Test func ptyStreamGivesBrewATerminal() async throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appending(path: "brewlight-pty-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let script = dir.appending(path: "brew")
+        try """
+        #!/bin/sh
+        [ -t 1 ] && echo "tty" || echo "pipe"
+        echo "concurrency=${HOMEBREW_DOWNLOAD_CONCURRENCY:-unset}"
+        printf '==> Fetching downloads for: hello\\n######## 64.0%%\\n'
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let env = BrewEnvironment(brew: script, prefix: dir, cellar: dir, caskroom: dir, cache: dir, repository: dir, version: "test")
+        let runner = BrewRunner(env: env)
+
+        var lines: [String] = []
+        var status: Int32 = -1
+        for await event in runner.stream([], extraEnv: [:], tty: true) {
+            switch event {
+            case .line(let l): lines.append(l.text)
+            case .exit(let s): status = s
+            }
+        }
+        #expect(status == 0)
+        #expect(lines.contains("tty"))
+        #expect(lines.contains("concurrency=1"))
+        #expect(lines.contains("######## 64.0%"))
+
+        var piped: [String] = []
+        for await event in runner.stream([], extraEnv: [:], tty: false) {
+            if case .line(let l) = event { piped.append(l.text) }
+        }
+        #expect(piped.contains("pipe"))
     }
 
     @MainActor @Test func operationCenterSerializesAndParsesProgress() async throws {

@@ -6,7 +6,7 @@ struct MockBrewRunner: BrewRunning {
     var responses: [String: (lines: [String], status: Int32)] = [:]
     var lineDelay: Duration = .milliseconds(60)
 
-    func stream(_ args: [String], extraEnv: [String: String]) -> AsyncStream<RunEvent> {
+    func stream(_ args: [String], extraEnv: [String: String], tty: Bool) -> AsyncStream<RunEvent> {
         let key = args.joined(separator: " ")
         let match = responses.keys.filter { key.hasPrefix($0) }.max { $0.count < $1.count }
         let response = match.flatMap { responses[$0] } ?? (Self.genericOutput(for: args), 0)

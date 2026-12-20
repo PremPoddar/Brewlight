@@ -316,7 +316,7 @@ struct PackageRow: View {
                         Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9)).foregroundStyle(.orange)
                     }
                 }
-                Text(op?.statusLabel(for: package.token) ?? package.desc)
+                Text(op?.statusLabelWithPercent(for: package.token) ?? package.desc)
                     .font(.system(size: 12))
                     .foregroundStyle(op == nil ? Theme.text2 : Theme.accentText)
                     .lineLimit(1)

@@ -85,13 +85,40 @@ final class BrewOperation: Identifiable {
         guard let subject, subject != token, !subject.hasSuffix("/" + token) else { return statusLabel }
         return phase.label
     }
+    /// Download percentage as text while a download is in progress.
+    var percentText: String? {
+        guard phase == .downloading, let percent else { return nil }
+        return "\(Int(percent * 100))%"
+    }
+    /// Status label with the download percentage, when one is known.
+    var statusLabelWithPercent: String {
+        guard let percentText else { return statusLabel }
+        return "\(statusLabel) \(percentText)"
+    }
+    /// Per-package status; only append the percentage when it belongs to this package.
+    func statusLabelWithPercent(for token: String) -> String {
+        let base = statusLabel(for: token)
+        let ownsPercent = packages.count == 1 || subject.map { $0 == token || $0.hasSuffix("/" + token) } ?? false
+        guard ownsPercent, let percentText else { return base }
+        return "\(base) \(percentText)"
+    }
     var statusText: String {
         switch state {
         case .queued: String(localized: "Queued")
-        case .running: statusLabel
+        case .running: statusLabelWithPercent
         case .succeeded: String(localized: "Done in \(Int(duration ?? 0))s")
         case .failed(let c): String(localized: "Failed (exit \(c))")
         case .cancelled: String(localized: "Cancelled")
+        }
+    }
+    /// Commands that fetch bottles or casks, and so want a terminal for Homebrew's
+    /// download progress bars.
+    var usesDownloadTerminal: Bool {
+        guard isMutating else { return false }
+        switch args.first {
+        case "install", "upgrade", "reinstall", "fetch": return true
+        case "bundle": return args.dropFirst().first == "install"
+        default: return false
         }
     }
     /// Whether this operation is installing, upgrading or removing the given package token.
@@ -99,7 +126,11 @@ final class BrewOperation: Identifiable {
         packages.contains { $0 == token || $0.hasSuffix("/" + token) }
     }
     func applyProgress(_ u: ProgressParser.Update) {
-        if let p = u.phase { phase = p }
+        if let p = u.phase {
+            phase = p
+            // A new heading starts a new step, so any percentage from the previous one is stale.
+            if u.percent == nil { percent = nil }
+        }
         if let subject = u.subject { self.subject = subject }
         // Percentages come from download progress bars; don't let a later one
         // (e.g. an installer's own progress) flip the phase back to downloading.
@@ -230,7 +261,7 @@ final class OperationCenter {
         }
 
         let task = Task {
-            for await event in runner.stream(op.args, extraEnv: [:]) {
+            for await event in runner.stream(op.args, extraEnv: [:], tty: op.usesDownloadTerminal) {
                 switch event {
                 case .line(let line):
                     lastOutput = .now

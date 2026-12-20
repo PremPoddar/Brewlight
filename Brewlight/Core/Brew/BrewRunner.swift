@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import os
 
@@ -18,11 +19,17 @@ enum RunEvent: Sendable {
 /// Anything that can run `brew`. The real implementation is `BrewRunner`; tests and demo mode
 /// use `MockBrewRunner`, which replays recorded output.
 protocol BrewRunning: Sendable {
-    func stream(_ args: [String], extraEnv: [String: String]) -> AsyncStream<RunEvent>
+    /// Runs `brew`, optionally attached to a pseudo-terminal so Homebrew prints download
+    /// progress bars. Read-only callers leave `tty` false so stdout stays clean JSON.
+    func stream(_ args: [String], extraEnv: [String: String], tty: Bool) -> AsyncStream<RunEvent>
     func cancel(_ args: [String]) async
 }
 
 extension BrewRunning {
+    func stream(_ args: [String], extraEnv: [String: String] = [:]) -> AsyncStream<RunEvent> {
+        stream(args, extraEnv: extraEnv, tty: false)
+    }
+
     /// Runs to completion and returns stdout, stderr and the exit status.
     func output(_ args: [String], extraEnv: [String: String] = [:]) async -> (stdout: String, stderr: String, status: Int32) {
         var out: [String] = [], err: [String] = []
@@ -75,7 +82,13 @@ actor BrewRunner: BrewRunning {
         return e
     }
 
-    nonisolated func stream(_ args: [String], extraEnv: [String: String]) -> AsyncStream<RunEvent> {
+    nonisolated func stream(_ args: [String], extraEnv: [String: String], tty: Bool) -> AsyncStream<RunEvent> {
+        tty ? ttyStream(args, extraEnv: extraEnv) : pipedStream(args, extraEnv: extraEnv)
+    }
+
+    /// Pipes keep stdout and stderr separate and free of terminal formatting, for JSON and
+    /// plain-text callers.
+    nonisolated private func pipedStream(_ args: [String], extraEnv: [String: String]) -> AsyncStream<RunEvent> {
         AsyncStream { continuation in
             let id = UUID()
             let process = Process()
@@ -123,6 +136,72 @@ actor BrewRunner: BrewRunning {
                     continuation.yield(.exit(-1))
                     continuation.finish()
                 }
+            }
+        }
+    }
+
+    /// Homebrew only turns on curl's progress bar when stdout is a terminal. A pseudo-terminal
+    /// gives it one, and serial downloads keep each percentage tied to the file being fetched.
+    nonisolated private func ttyStream(_ args: [String], extraEnv: [String: String]) -> AsyncStream<RunEvent> {
+        var master: Int32 = -1
+        var slave: Int32 = -1
+        guard openpty(&master, &slave, nil, nil, nil) == 0 else {
+            return pipedStream(args, extraEnv: extraEnv)
+        }
+        return AsyncStream { continuation in
+            let id = UUID()
+            var size = winsize()
+            size.ws_row = 40
+            size.ws_col = 120
+            _ = ioctl(master, TIOCSWINSZ, &size)
+            let masterFD = master, slaveFD = slave
+
+            let process = Process()
+            process.executableURL = env.brew
+            process.arguments = args
+            var e = environment(extra: extraEnv)
+            if e["HOMEBREW_DOWNLOAD_CONCURRENCY"] == nil { e["HOMEBREW_DOWNLOAD_CONCURRENCY"] = "1" }
+            process.environment = e
+            process.standardInput = FileHandle.nullDevice
+            let terminal = FileHandle(fileDescriptor: slaveFD, closeOnDealloc: false)
+            process.standardOutput = terminal
+            process.standardError = terminal
+
+            let buffer = LineBuffer(stream: .stdout, continuation: continuation)
+            continuation.onTermination = { reason in
+                if case .cancelled = reason, process.isRunning { Self.interrupt(process) }
+            }
+            Self.log.debug("brew \(args.joined(separator: " "), privacy: .public) (tty)")
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    try process.run()
+                    close(slaveFD)
+                    Task { await self.remember(id, args: args, process: process) }
+                } catch {
+                    close(slaveFD)
+                    close(masterFD)
+                    continuation.yield(.line(OutputLine(stream: .stderr, text: error.localizedDescription)))
+                    continuation.yield(.exit(-1))
+                    continuation.finish()
+                    return
+                }
+                var chunk = [UInt8](repeating: 0, count: 4096)
+                while true {
+                    let n = read(masterFD, &chunk, chunk.count)
+                    if n > 0 {
+                        buffer.append(Data(chunk[0..<n]))
+                    } else if n < 0 && errno == EINTR {
+                        continue
+                    } else {
+                        break
+                    }
+                }
+                close(masterFD)
+                process.waitUntilExit()
+                buffer.flush()
+                continuation.yield(.exit(process.terminationStatus))
+                continuation.finish()
+                Task { await self.forget(id) }
             }
         }
     }

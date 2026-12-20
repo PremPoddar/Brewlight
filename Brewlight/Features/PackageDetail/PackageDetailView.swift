@@ -105,7 +105,7 @@ struct PackageDetailView: View {
         if let op = model.operations.active.first(where: { $0.covers(p.token) }) {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(op.statusLabel(for: p.token)).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                Text(op.statusLabelWithPercent(for: p.token)).font(.system(size: 13, weight: .semibold)).lineLimit(1)
             }
             .padding(.horizontal, 16)
             .frame(height: 34)
