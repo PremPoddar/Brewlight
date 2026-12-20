@@ -1,5 +1,6 @@
 cask "brewlight" do
-  version "1.4.0"
+  version "1.5.0"
+  # shortcut: sha256 is still 1.4.0's until the v1.5.0 DMG is published; replace right after tagging
   sha256 "07532763cf7f9464e917a241f5a850fb41bb668e2b54ed600c1e5319d79b7ed9"
 
   url "https://github.com/PremPoddar/Brewlight/releases/download/v#{version}/Brewlight.dmg"

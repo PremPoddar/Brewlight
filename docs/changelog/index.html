@@ -95,10 +95,22 @@ article { padding-bottom: clamp(56px, 8vw, 104px); }
 
   <article>
     <!-- Add each new release at the top, newest first. Keep the id and heading in sync. -->
+    <section class="release" id="v1-5-0" aria-labelledby="v1-5-0-title">
+      <div class="release-head">
+        <h2 id="v1-5-0-title">1.5.0</h2>
+        <span class="badge">Latest</span>
+        <span class="date">20 December 2026</span>
+      </div>
+      <ul>
+        <li><b>Download percentages.</b> While Brewlight installs, upgrades or reinstalls a formula or cask, it now shows how much of the download has finished: in the sidebar, the package list, the package page, the Updates list and the Activity panel.</li>
+        <li>Downloads run one at a time during an operation, so the percentage belongs to the file currently being fetched instead of jumping between files.</li>
+        <li>The percentage clears once Homebrew starts pouring or installing, and the bar stays indeterminate when there is no percentage to show.</li>
+      </ul>
+    </section>
+
     <section class="release" id="v1-4-0" aria-labelledby="v1-4-0-title">
       <div class="release-head">
         <h2 id="v1-4-0-title">1.4.0</h2>
-        <span class="badge">Latest</span>
         <span class="date">26 November 2026</span>
       </div>
       <ul>
